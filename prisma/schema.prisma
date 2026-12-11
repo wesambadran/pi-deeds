@@ -1,0 +1,147 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ItemStatus {
+  ACTIVE
+  ESCROW
+  DISPUTED
+  COMPLETED
+  CANCELLED
+}
+
+enum ListingSection {
+  TASKS
+  MARKETPLACE
+}
+
+enum EscrowStatus {
+  NONE
+  LOCKED
+  RELEASED
+  REFUNDED
+  FROZEN_FOR_DISPUTE
+}
+
+enum DisputeVoteOutcome {
+  BUYER
+  SELLER
+}
+
+model User {
+  id                 String    @id @default(cuid())
+  email              String    @unique
+  username           String    @unique
+  passwordHash       String
+  registrationDate   DateTime  @default(now())
+  rating             Float     @default(5.0)
+  country             String
+
+  // --- Automated moderation / trust ---
+  reputationScore    Float     @default(100)
+  negativeFlags      Int       @default(0)
+  isRestricted       Boolean   @default(false) // algorithmic soft-restriction (reduced visibility, no major tasks)
+  isBanned           Boolean   @default(false) // algorithmic ban after repeated negative flags
+
+  // --- Pi Network staking-gated permissions ---
+  effectiveStakingAmount Float  @default(0)
+  stakingCheckedAt   DateTime?
+  isJuror            Boolean   @default(false) // opted in AND meets JURY_POOL_MIN_STAKE
+  jurorWeight        Int       @default(1)      // derived from staking amount, see lib/pi/staking.ts
+
+  // --- Legal consent (mirrors on-device Pi Local Storage consent; used for audit only) ---
+  disclaimerAcceptedVersion String?
+  disclaimerAcceptedAt      DateTime?
+
+  items              Item[]
+  buyerDisputes      Dispute[] @relation("BuyerDisputes")
+  sellerDisputes     Dispute[] @relation("SellerDisputes")
+  jurorVotes         JurorVote[]
+  reviewsGiven       Review[]  @relation("ReviewsGiven")
+  reviewsReceived    Review[]  @relation("ReviewsReceived")
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+}
+
+model Item {
+  id               String        @id @default(cuid())
+  section          ListingSection @default(MARKETPLACE)
+  // No free-text title: derived from category + subcategory at creation time.
+  title            String
+  category         String
+  subcategory      String
+  description      String
+  priceUSD         Float
+  lockedPiPrice    Float?
+  requiredPiTokens Float?
+  priceLockedUntil DateTime?
+  status           ItemStatus    @default(ACTIVE)
+
+  agreedToTerms       Boolean     @default(false)
+  smartContractTemplateId String
+
+  escrowStatus     EscrowStatus  @default(NONE)
+  escrowLockedAt   DateTime?
+  escrowReleasedAt DateTime?
+
+  // References returned by Pi.shareFile — no binaries stored on Deeds servers.
+  evidenceFileRefs String[]      @default([])
+
+  userId           String
+  user             User          @relation(fields: [userId], references: [id])
+  disputes         Dispute[]
+  reviews          Review[]
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+}
+
+model Dispute {
+  id              String    @id @default(cuid())
+  itemId          String
+  item            Item      @relation(fields: [itemId], references: [id])
+  buyerId         String
+  sellerId        String
+  buyer           User      @relation("BuyerDisputes", fields: [buyerId], references: [id])
+  seller          User      @relation("SellerDisputes", fields: [sellerId], references: [id])
+  assignedJurors  String[]
+  votes           JurorVote[]
+  // Pi.shareFile references for photo/video evidence submitted by either party.
+  evidenceFileRefs String[] @default([])
+  resolved        Boolean   @default(false)
+  outcome         DisputeVoteOutcome?
+  resolvedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+}
+
+model JurorVote {
+  id         String   @id @default(cuid())
+  disputeId  String
+  dispute    Dispute  @relation(fields: [disputeId], references: [id])
+  jurorId    String
+  juror      User     @relation(fields: [jurorId], references: [id])
+  vote       DisputeVoteOutcome
+  weight     Int      @default(1) // staking-derived weight at time of vote
+  createdAt  DateTime @default(now())
+
+  @@unique([disputeId, jurorId])
+}
+
+model Review {
+  id            String   @id @default(cuid())
+  itemId        String
+  item          Item     @relation(fields: [itemId], references: [id])
+  reviewerId    String
+  reviewer      User     @relation("ReviewsGiven", fields: [reviewerId], references: [id])
+  revieweeId    String
+  reviewee      User     @relation("ReviewsReceived", fields: [revieweeId], references: [id])
+  rating        Int      // 1-5
+  comment       String?
+  isNegativeFlag Boolean @default(false) // auto-derived: rating <= 2
+  createdAt     DateTime @default(now())
+}
